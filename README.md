@@ -50,3 +50,60 @@ There is no training or approximate matching. Exact lifting can take exponential
 space in network depth. Keep repeat counts small when lifting or verifying.
 
 Run `cargo test` for the algebra and round-trip tests.
+
+## MNIST checkpoint experiment
+
+With the sibling mnist-wsp checkout, its virtual environment, wsp_mnist.pt
+and local MNIST test set, run from this directory
+
+```sh
+../mnist-wsp/.venv/bin/python experiments/mnist.py
+```
+
+The adapter supplies the Hardtanh identity as two hinges and reads the
+nine biases from the checkpoint. It maps each unbiased convolution response
+from [-4,4] to [0,1], checking the kernel L1 bound for normalized pixels.
+It also splits the pyramid classifier into its 20 nonzero scalar terms.
+Wλ lifts, recompiles and verifies these pieces under target/mnist/.
+The adapter substitutes the compiled hinges and reconstructs the dense
+head, checking every coefficient. Other operations stay in PyTorch.
+
+On Apple MPS, both passes scored 9,707/10,000 with zero maximum absolute
+difference across 100,000 final scores. The script checks exact numerical
+agreement on the local backend. This is a partial round trip with a known
+architecture, not recovery of the full model from the checkpoint alone.
+
+## Edited MNIST fusion
+
+Run the frozen edit from the repository root with the original sibling checkpoint.
+
+```sh
+../mnist-wsp/.venv/bin/python experiments/predict.py
+```
+
+For each branch, subtract each standardized class score from its branch
+maximum to get a deficit d. Standardization over ten digits bounds d by 6.
+The Wλ programs take d/6 and implement the following digit score, with
+offsets ordered from 0 through 9.
+
+```
+score = -1.6 * min(d_pyramid, 1) - min(d_whitened, 1) + offset
+offset = [6, -3, 5, 0, -4, 0, -2, 0, 3, 0] / 32
+```
+
+The unwhitened PCA weight is zero. The wrapper omits that branch and
+returns ranking scores, not calibrated probabilities. The scalar penalty
+curves are compiled by Wλ. PyTorch computes the deficits and combines
+the curves with the offsets. The original checkpoint stays unchanged.
+
+To repeat selection, run experiments/edit.py (capture streams), search.py
+(select rules), and report.py (compile and evaluate) in that order using
+the same interpreter and experiments/ directory. Outputs go to target/mnist.
+The live runner uses the archived experiments/frozen files. Selection used
+7,000 labeled training examples for candidate search and the next 3,000
+for choosing the strategy, then refit on all 10,000. No gradient steps.
+The original model was data-free. This edit uses supervised calibration.
+
+On the separate 10,000 test images, 24 fixes and 9 regressions raised
+accuracy from 97.07% to 97.22%. The frozen CSV contains all original
+errors plus newly introduced errors, with zero-based image indices.
