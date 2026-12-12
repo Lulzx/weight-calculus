@@ -24,6 +24,19 @@ target/debug/wl verify examples/mystery.json examples/wave.wl
 target/debug/wl lift examples/mystery.json | target/debug/wl compile - | target/debug/wl lift -
 ```
 
+To measure how far apart two networks are, rather than asking whether they
+are equal, use diff. It prints the exact maximum of |A − B| on [0,1] and
+where it occurs. With a tolerance it exits with status 1 when the gap
+exceeds it, which suits checks that a pruned or quantized network stays
+within a bound of the original.
+
+```sh
+target/debug/wl diff original.json quantized.json 1e-3
+```
+
+The difference is affine between adjacent knots of either network, so the
+maximum is found at a knot. The bound is exact, not sampled.
+
 ## Source
 
 ```

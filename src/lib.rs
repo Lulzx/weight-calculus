@@ -1,4 +1,5 @@
 use num_rational::BigRational as Q;
+use num_traits::Signed;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -8,7 +9,7 @@ fn q(n: i64) -> Q {
 }
 // Exact rationals: integers, fractions such as -2/3, and decimals such as
 // 0.125 or 1.5e-3. Decimals never pass through floating point.
-fn parse(s: &str) -> Result<Q> {
+pub fn parse(s: &str) -> Result<Q> {
     let err = || format!("invalid number {s}");
     if s.contains('/') {
         return s.parse().map_err(|_| err());
@@ -94,6 +95,19 @@ impl Curve {
             let b = other.at(x);
             (a != b).then(|| format!("x={x}: {a} != {b}"))
         })
+    }
+    // The difference is affine between adjacent knots of either curve, so
+    // its largest magnitude on [0,1] occurs at one of those knots.
+    // Returns the exact maximum of |self - other| and the first x reaching it.
+    pub fn distance(&self, other: &Self) -> (Q, Q) {
+        let mut best = (q(0), q(0));
+        for (x, _) in self.0.iter().chain(&other.0) {
+            let gap = (self.at(x) - other.at(x)).abs();
+            if gap > best.0 || (gap == best.0 && x < &best.1) {
+                best = (gap, x.clone());
+            }
+        }
+        best
     }
     pub fn layer_pair(&self) -> Network {
         let mut hidden = Layer {
@@ -302,6 +316,19 @@ mod tests {
         ] {
             assert!(parse(s).is_err(), "{s:?}");
         }
+    }
+    #[test]
+    fn distance() {
+        let f = lift(&compile("repeat 1 fold\npoint 0 0\npoint 1 1").unwrap()).unwrap();
+        let id = Curve(vec![(q(0), q(0)), (q(1), q(1))]);
+        // The tent and the identity are farthest apart at x = 1.
+        assert_eq!(f.distance(&id), (q(1), q(1)));
+        assert_eq!(f.distance(&f), (q(0), q(0)));
+        // The peak of a narrow bump lies on a knot of only one curve.
+        let bump = Curve(vec![(q(0), q(0)), (q(1) / q(3), q(1) / q(5)), (q(1), q(0))]);
+        let flat = Curve(vec![(q(0), q(0)), (q(1), q(0))]);
+        assert_eq!(flat.distance(&bump), (q(1) / q(5), q(1) / q(3)));
+        assert_eq!(bump.distance(&flat), flat.distance(&bump));
     }
     #[test]
     fn decimals() {

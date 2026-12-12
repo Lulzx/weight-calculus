@@ -1,8 +1,11 @@
+use num_traits::{ToPrimitive, Zero};
 use std::{env, fs, io::Read, process::ExitCode};
 use wl::*;
 
 const USAGE: &str = "usage: wl demo | compile FILE.wl | flatten NET | lift NET | verify NET NET
-NET is a network JSON file or a .wl source. Use - to read standard input.";
+       wl diff NET NET [TOLERANCE]
+NET is a network JSON file or a .wl source. Use - to read standard input.
+diff prints the exact maximum of |A - B| on [0,1] and fails above TOLERANCE.";
 
 fn read(path: &str) -> Result<String> {
     if path == "-" {
@@ -38,6 +41,25 @@ fn verify(a: &Curve, b: &Curve) -> Result<()> {
     Ok(())
 }
 
+fn diff(a: &Curve, b: &Curve, tolerance: Option<&str>) -> Result<()> {
+    let (gap, x) = a.distance(b);
+    if gap.is_zero() {
+        println!("max |A - B| = 0 (equivalent on [0,1])");
+    } else if gap.is_integer() {
+        println!("max |A - B| = {gap} at x={x}");
+    } else {
+        let v = gap.to_f64().unwrap_or(f64::NAN);
+        println!("max |A - B| = {gap} (about {v:e}) at x={x}");
+    }
+    if let Some(t) = tolerance {
+        let t = wl::parse(t).map_err(|e| format!("tolerance: {e}"))?;
+        if gap > t {
+            return Err(format!("Exceeds tolerance {t}"));
+        }
+    }
+    Ok(())
+}
+
 fn demo() -> Result<()> {
     let flat = lift(&compile(include_str!("../examples/wave.wl"))?)?.layer_pair();
     let f = lift(&flat)?;
@@ -64,6 +86,8 @@ fn run() -> Result<()> {
         ["flatten", p] => print_net(load(p)?.layer_pair()),
         ["lift", p] => print!("{}", factor(load(p)?)),
         ["verify", p, r] => verify(&load(p)?, &load(r)?)?,
+        ["diff", p, r] => diff(&load(p)?, &load(r)?, None)?,
+        ["diff", p, r, t] => diff(&load(p)?, &load(r)?, Some(t))?,
         ["-h" | "--help" | "help"] => println!("{USAGE}"),
         _ => return Err(USAGE.into()),
     }

@@ -142,6 +142,7 @@ name = "wl"
 version = "0.1.0"
 dependencies = [
  "num-rational",
+ "num-traits",
  "serde",
  "serde_json",
 ]
