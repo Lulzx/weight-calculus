@@ -1,18 +1,65 @@
 use num_rational::BigRational as Q;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use std::collections::BTreeSet;
 pub type Result<T> = std::result::Result<T, String>;
 fn q(n: i64) -> Q {
     Q::from_integer(n.into())
 }
+// Exact rationals: integers, fractions such as -2/3, and decimals such as
+// 0.125 or 1.5e-3. Decimals never pass through floating point.
 fn parse(s: &str) -> Result<Q> {
-    s.parse().map_err(|_| format!("invalid rational {s}"))
+    let err = || format!("invalid number {s}");
+    if s.contains('/') {
+        return s.parse().map_err(|_| err());
+    }
+    let (mantissa, exp) = match s.find(['e', 'E']) {
+        Some(i) => (&s[..i], s[i + 1..].parse::<i32>().map_err(|_| err())?),
+        None => (s, 0),
+    };
+    let unsigned = mantissa.trim_start_matches(['+', '-']);
+    let sign = &mantissa[..mantissa.len() - unsigned.len()];
+    let (int, frac) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    if sign.len() > 1 || int.len() + frac.len() == 0 || !digits(int) || !digits(frac) {
+        return Err(err());
+    }
+    let shift = i64::from(exp) - frac.len() as i64;
+    if shift.abs() > 1000 {
+        return Err(format!("exponent out of range in {s}"));
+    }
+    let n: Q = format!("{sign}{int}{frac}").parse().map_err(|_| err())?;
+    Ok(n * q(10).pow(shift as i32))
+}
+
+// Accept JSON numbers as well as strings. With arbitrary_precision the
+// number keeps its literal text, so 0.1 stays exactly 1/10.
+fn text<E: serde::de::Error>(v: Value) -> std::result::Result<String, E> {
+    match v {
+        Value::String(s) => Ok(s),
+        Value::Number(n) => Ok(n.to_string()),
+        other => Err(E::custom(format!("expected number, found {other}"))),
+    }
+}
+fn numbers<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    Vec::<Value>::deserialize(d)?
+        .into_iter()
+        .map(text)
+        .collect()
+}
+fn matrix<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Vec<String>>, D::Error> {
+    Vec::<Vec<Value>>::deserialize(d)?
+        .into_iter()
+        .map(|row| row.into_iter().map(text).collect())
+        .collect()
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Layer {
+    #[serde(deserialize_with = "matrix")]
     pub weights: Vec<Vec<String>>,
+    #[serde(deserialize_with = "numbers")]
     pub bias: Vec<String>,
 }
 pub type Network = Vec<Layer>;
@@ -166,29 +213,30 @@ pub fn factor(mut f: Curve) -> String {
 pub fn compile(src: &str) -> Result<Network> {
     let mut lines = src
         .lines()
-        .map(|l| {
-            l.split('#')
-                .next()
-                .unwrap()
-                .split_whitespace()
-                .collect::<Vec<_>>()
+        .enumerate()
+        .map(|(i, l)| {
+            let words = l.split('#').next().unwrap().split_whitespace();
+            (i + 1, words.collect::<Vec<_>>())
         })
-        .filter(|v| !v.is_empty());
-    let header = lines.next().unwrap_or_default();
+        .filter(|(_, v)| !v.is_empty());
+    let (_, header) = lines.next().unwrap_or_default();
     let ["repeat", count, "fold"] = header.as_slice() else {
         return Err("expected repeat N fold".into());
     };
-    let n = count.parse::<usize>().map_err(|_| "invalid count")?;
+    let n = count
+        .parse::<usize>()
+        .map_err(|_| format!("invalid count {count}"))?;
     let mut f = Curve(vec![]);
-    for line in lines {
+    for (i, line) in lines {
+        let at = |e: String| format!("line {i}: {e}");
         let ["point", x, y] = line.as_slice() else {
-            return Err("expected point X Y".into());
+            return Err(at("expected point X Y".into()));
         };
-        let x = parse(x)?;
+        let x = parse(x).map_err(at)?;
         if f.0.last().is_some_and(|p| p.0 >= x) {
-            return Err("points must increase".into());
+            return Err(at("points must increase".into()));
         }
-        f.push(x, parse(y)?);
+        f.push(x, parse(y).map_err(at)?);
     }
     if f.0.first().map(|p| &p.0) != Some(&q(0)) || f.0.last().unwrap().0 != q(1) {
         return Err("points must span [0,1]".into());
@@ -247,5 +295,32 @@ mod tests {
         assert!(compile("repeat 1 fold").is_err());
         assert!(compile("repeat 0 fold\npoint 0 1/0\npoint 1 2").is_err());
         assert!(lift(&vec![]).is_err());
+        let e = compile("repeat 0 fold\npoint 0 0\n\npoint 0 1").unwrap_err();
+        assert_eq!(e, "line 4: points must increase");
+        for s in [
+            "", ".", "1.2.3", "--1", "1e", "e3", "1e99999", "0x10", "1 ", "nan",
+        ] {
+            assert!(parse(s).is_err(), "{s:?}");
+        }
+    }
+    #[test]
+    fn decimals() {
+        let r = |s: &str| s.parse::<Q>().unwrap();
+        for (s, v) in [
+            ("0.5", "1/2"),
+            ("-.25", "-1/4"),
+            ("+3.", "3"),
+            ("1.5e-3", "3/2000"),
+            ("2E2", "200"),
+            ("-7/14", "-1/2"),
+        ] {
+            assert_eq!(parse(s).unwrap(), r(v), "{s}");
+        }
+        // JSON numbers keep their literal decimal value.
+        let net: Network = serde_json::from_str(r#"[{"weights":[[0.1]],"bias":[-1e-1]}]"#).unwrap();
+        assert_eq!(net[0].weights[0][0], "0.1");
+        let f = lift(&net).unwrap();
+        assert_eq!(f, Curve(vec![(q(0), r("-1/10")), (q(1), q(0))]));
+        assert!(serde_json::from_str::<Network>(r#"[{"weights":[[true]],"bias":[0]}]"#).is_err());
     }
 }

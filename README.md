@@ -16,6 +16,14 @@ target/debug/wl flatten rebuilt.json > flat.json
 Change 4 to 5 in recovered.wl, then compile and verify again.
 Verification exits with status 1 and prints an exact counterexample when functions differ.
 
+Every command that takes a network also accepts a .wl source, and - reads
+standard input, so the steps chain:
+
+```sh
+target/debug/wl verify examples/mystery.json examples/wave.wl
+target/debug/wl lift examples/mystery.json | target/debug/wl compile - | target/debug/wl lift -
+```
+
 ## Source
 
 ```
@@ -26,13 +34,15 @@ point 1 1
 
 Apply the map F(x) = 1 − |2x − 1| four times, then apply the piecewise linear
 function interpolating the points. Here that final function is the identity.
-Use repeat 0 for a plain spline. Coordinates are integers or fractions such
-as 1/3. Inputs must increase strictly from 0 to 1. Comments start with #.
+Use repeat 0 for a plain spline. Coordinates are integers, fractions such
+as 1/3, or decimals such as 0.25 or 1.5e-3, all read exactly. Inputs must increase strictly from 0 to 1. Comments start with #.
 
 ## How it works
 
 Weights are a JSON array of dense layers. Each layer has a weights matrix
-(one row per output) and a bias vector. Entries are quoted rationals.
+(one row per output) and a bias vector. Entries are JSON numbers or strings
+in the source number syntax. Numbers keep their literal decimal value, so
+0.1 means exactly 1/10, not the nearest double. Output entries are strings.
 Every layer except the last uses ReLU. Input and output are scalar.
 
 - Compilation emits a hinge per slope change, using ReLU(x) for the initial
